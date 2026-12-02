@@ -1,12 +1,24 @@
 name: Deploy to Self-Hosted
 
-# push-only: this repo is PUBLIC and runs on a self-hosted runner, so we must
-# never trigger on pull_request (a fork PR could otherwise run code on the
-# server). Pushing to main requires write access to the repo.
+# Build on a GitHub machine, then copy the finished site onto eewebnew.
+#
+# This repo is PUBLIC. Only the deploy job runs on the self-hosted runner,
+# and that runner is registered to this repo alone (label eewebnew-ao). It
+# runs as its own user with no sudo and no Docker, and can write only
+# /srv/appliedoptics/site.
+#
+# Triggering only on push does NOT keep fork PRs off the runner on its own:
+# a pull_request run uses the workflow files from the PR, so a fork could
+# add its own. What protects the server is the repo setting that requires
+# approval before workflows from outside collaborators run, plus the
+# runner's limited rights. Do not loosen either.
 on:
   push:
     branches: ["main"]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 # Never let two deploys write to /srv/appliedoptics/site at once.
 concurrency:
@@ -14,18 +26,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-deploy:
-    runs-on: [self-hosted, ee-infra]
+  build:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
       - name: Build site
+        env:
+          BUNDLE_CACHE: ${{ runner.temp }}/bundle
         run: |
           chmod +x ./build.sh
           ./build.sh --baseurl /AppliedOptics --url https://ee.iitm.ac.in
+          test -f _site/index.html || { echo "build produced no index.html"; exit 1; }
+
+      - name: Upload built site
+        uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: _site/
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: [self-hosted, eewebnew-ao]
+    steps:
+      - name: Download built site
+        uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: _site
 
       - name: Deploy to web directory
         run: |
-          test -f _site/index.html || { echo "build produced no index.html"; exit 1; }
-          rsync -a --delete _site/ /srv/appliedoptics/site/
+          test -f _site/index.html || { echo "artifact has no index.html"; exit 1; }
+          rsync -rlt --delete --chmod=D755,F644 _site/ /srv/appliedoptics/site/
