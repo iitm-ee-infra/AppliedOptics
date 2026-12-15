@@ -2,6 +2,12 @@ name: Deploy to Self-Hosted
 
 # Build on a GitHub machine, then copy the finished site onto eewebnew.
 #
+# Two ways onto eewebnew while we move from one to the other (Dec 2026):
+# - deploy: the self-hosted runner copies the site into place (old way).
+# - publish: a GitHub machine pushes the site to the branch site/main, and
+#   sitepull on eewebnew copies it from there (new way, no runner).
+#   Background: iitm-ee-infra dept-infra docs/sites.md.
+#
 # This repo is PUBLIC. Only the deploy job runs on the self-hosted runner,
 # and that runner is registered to this repo alone (label eewebnew-ao). It
 # runs as its own user with no sudo and no Docker, and can write only
@@ -62,3 +68,27 @@ jobs:
         run: |
           test -f _site/index.html || { echo "artifact has no index.html"; exit 1; }
           rsync -rlt --delete --chmod=D755,F644 _site/ /srv/appliedoptics/site/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built site
+        uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: _site
+
+      - name: Push the built site to site/main
+        run: |
+          test -f _site/index.html || { echo "artifact has no index.html"; exit 1; }
+          cd _site
+          git init -q -b site/main
+          git add -A
+          git -c user.name="site publish" -c user.email="actions@github.com" \
+            commit -q -m "Site built from ${GITHUB_SHA::7} (run ${GITHUB_RUN_ID})"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" \
+            HEAD:refs/heads/site/main
+          echo "site/main is now $(git rev-parse --short HEAD), built from ${GITHUB_SHA::7}"
